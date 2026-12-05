@@ -1,0 +1,28 @@
+# macOS
+.DS_Store
+
+# Fake GPS map: run-time state (where the phone is now) and its temp file
+Map/state.json
+Map/state.json.tmp
+
+# Secrets: the TomTom key normally lives in ~/Library/Application Support/Fake GPS/,
+# but never commit a copy that ends up here by mistake.
+tomtom-key.txt
+*.key
+.env
+
+# Logs
+*.log
+
+# Python
+__pycache__/
+*.pyc
+
+# Xcode: per-user settings and build output
+xcuserdata/
+DerivedData/
+build/
+*.xcuserstate
+
+# Claude Code: local settings for this machine
+.claude/

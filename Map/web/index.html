@@ -1,0 +1,585 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fake GPS</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<style>
+  :root {
+    --blue: #0a84ff; --blue-ink: #0060df; --red: #ff3b30; --grey: #8e8e93;
+    --text: #1c1c1e; --muted: #6e6e73; --line: #e5e5ea; --soft: #f2f2f7; --bg: #fff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: var(--text); }
+  #map { position: fixed; inset: 0; background: #e8e8e8; }
+  .panel {
+    position: absolute; top: 12px; left: 12px; z-index: 1000; width: 340px;
+    max-height: calc(100vh - 24px); overflow: auto; background: var(--bg);
+    border-radius: 14px; box-shadow: 0 6px 24px rgba(0,0,0,.18); padding: 16px;
+  }
+  h1 { font-size: 18px; margin: 0; }
+  .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+  .pill { font-size: 12px; padding: 3px 9px; border-radius: 999px; background: var(--soft); color: var(--muted);
+          white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 190px; }
+  .pill.ok { background: #e8f8ed; color: #1f7a38; }
+  .pill.bad { background: #ffeceb; color: #b3261e; }
+  .search { width: 100%; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; font: inherit; background: var(--soft); }
+  .search:focus { outline: 2px solid var(--blue); outline-offset: -1px; background: #fff; }
+  .results { list-style: none; margin: 6px 0 0; padding: 0; }
+  .results button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 7px 8px;
+                    border-radius: 8px; font: inherit; cursor: pointer; color: var(--text); }
+  .results button:hover { background: var(--soft); }
+  .label { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; margin: 14px 0 3px; }
+  .where { font-weight: 600; overflow-wrap: anywhere; }
+  .small { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .small .key { display: inline-block; width: 9px; height: 9px; border-radius: 50%; vertical-align: 0; margin-right: 4px; }
+  .hint { color: var(--muted); margin: 8px 0 0; overflow-wrap: anywhere; }
+  .hint strong { color: var(--text); }
+  .warn { color: #a05a00; }
+  .btn { display: block; width: 100%; border: 0; border-radius: 10px; padding: 10px; font: inherit; font-weight: 600;
+         cursor: pointer; margin-top: 10px; background: var(--blue); color: #fff; }
+  .btn:disabled { opacity: .4; cursor: default; }
+  .btn.secondary { background: var(--soft); color: var(--text); }
+  .btn.danger { background: transparent; color: var(--red); font-weight: 500; }
+  .card { margin-top: 14px; padding: 12px; border-radius: 12px; border: 1px solid var(--line); }
+  .card.blue { background: #f5f9ff; border-color: #d6e7ff; }
+  .card .label { margin-top: 0; display: flex; justify-content: space-between; align-items: center; }
+  .x { border: 0; background: none; font-size: 18px; line-height: 1; color: var(--muted); cursor: pointer; padding: 0 2px; }
+  .travel { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 10px; }
+  .travel button { border: 1px solid var(--line); background: #fff; border-radius: 10px; padding: 8px 2px; font: inherit; cursor: pointer; }
+  .travel button.on { border-color: var(--blue); background: #eaf3ff; color: var(--blue-ink); font-weight: 600; }
+  .speed { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--muted); }
+  .speed input { width: 76px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; font: inherit; color: var(--text); }
+  .check { display: flex; align-items: center; gap: 8px; margin-top: 10px; cursor: pointer; }
+  .check input { width: 16px; height: 16px; margin: 0; accent-color: var(--blue); }
+  .bar { height: 6px; background: var(--soft); border-radius: 3px; overflow: hidden; margin-top: 8px; }
+  .bar > div { height: 100%; width: 0; background: var(--blue); }
+  .toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); z-index: 2000; display: none;
+           background: #1c1c1e; color: #fff; padding: 10px 16px; border-radius: 10px; max-width: min(560px, 90vw); }
+  .me { width: 18px; height: 18px; border-radius: 50%; background: var(--blue); border: 3px solid #fff;
+        box-shadow: 0 0 0 0 rgba(10,132,255,.45); animation: pulse 2s infinite; }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(10,132,255,.45); } 70% { box-shadow: 0 0 0 14px rgba(10,132,255,0); } 100% { box-shadow: 0 0 0 0 rgba(10,132,255,0); } }
+  .dot { width: 16px; height: 16px; border-radius: 50%; border: 3px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.45); }
+  .dot.target { background: var(--red); }
+  .dot.real { background: var(--grey); width: 14px; height: 14px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+
+<div class="panel">
+  <div class="head">
+    <h1>Fake GPS</h1>
+    <span id="device" class="pill">Checking iPhone…</span>
+  </div>
+
+  <input id="q" class="search" type="search" placeholder="Search a place, then press Enter" autocomplete="off">
+  <ul id="results" class="results"></ul>
+
+  <div class="label">Your iPhone shows</div>
+  <div id="where" class="where">…</div>
+  <div id="whereCoords" class="small"></div>
+  <div id="realLine" class="small"></div>
+
+  <div class="card blue" id="active" hidden>
+    <div class="label">On the way</div>
+    <div id="activeText"></div>
+    <div id="activeSpeed" class="small"></div>
+    <div class="bar"><div id="activeBar"></div></div>
+    <button id="stopBtn" class="btn secondary">Stop here</button>
+  </div>
+
+  <p class="hint" id="pickHint">Click anywhere on the map to pick a spot.</p>
+
+  <div class="card" id="pickCard" hidden>
+    <div class="label">Picked spot <button class="x" id="cancelPick" title="Cancel">×</button></div>
+    <div id="pickName" class="where"></div>
+    <div id="pickCoords" class="small"></div>
+    <div class="travel" id="travel">
+      <button data-t="walk">Walk</button>
+      <button data-t="bike">Bike</button>
+      <button data-t="car">Car</button>
+      <button data-t="plane">Plane</button>
+    </div>
+    <label class="check" id="limitsRow"><input type="checkbox" id="useLimits" checked> Follow speed limits</label>
+    <label class="speed"><span id="speedLabel">Speed</span> <input id="speed" type="number" min="1" max="1260" step="1"> <span id="speedUnit">km/h</span></label>
+    <p class="hint" id="routeHint"></p>
+    <button id="goBtn" class="btn" disabled>Go there</button>
+    <button id="jumpBtn" class="btn secondary" disabled>Jump there now</button>
+  </div>
+
+  <div class="card" id="trafficCard">
+    <div class="label">Live traffic</div>
+    <div id="trafficState" class="small"></div>
+    <div id="trafficForm" hidden>
+      <input id="tomtomKey" class="search" type="password" placeholder="Paste your TomTom API key" autocomplete="off" style="margin-top:8px">
+      <button id="saveKey" class="btn">Save key</button>
+      <p class="hint">Get a free key at <a href="https://my.tomtom.com/" target="_blank" rel="noopener">my.tomtom.com</a>. It's saved only on this Mac.</p>
+    </div>
+    <button id="trafficBtn" class="btn secondary"></button>
+  </div>
+
+  <button id="clearBtn" class="btn danger">Back to my real location</button>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script>
+"use strict";
+// Opened straight from Finder: there's no server, and map tiles are blocked. Say how to open it.
+if (location.protocol === "file:") {
+  document.body.innerHTML = `
+    <div style="max-width:460px;margin:15vh auto;padding:28px;border-radius:16px;background:#fff;
+                box-shadow:0 6px 24px rgba(0,0,0,.15);font:15px/1.5 -apple-system,sans-serif;color:#1c1c1e">
+      <h1 style="font-size:20px;margin:0 0 10px">Open Fake GPS the other way</h1>
+      <p style="margin:0 0 10px">This page only works through its launcher. Close this tab, then in Finder
+      double-click <strong>Open Fake GPS.command</strong> in the <strong>Map</strong> folder.</p>
+      <p style="margin:0;color:#6e6e73">A Terminal window opens and the map opens in your browser.
+      Keep the Terminal window open while you use the map.</p>
+    </div>`;
+  throw new Error("Open Fake GPS.command instead of index.html");
+}
+
+const $ = (id) => document.getElementById(id);
+const TRAVEL = {
+  walk:  { kmh: 5,   how: "on foot" },
+  bike:  { kmh: 18,  how: "by bike" },
+  car:   { kmh: 50,  how: "by car" },
+  plane: { kmh: 800, how: "flying" },
+};
+const S = {
+  travel: "car", kmh: {}, pct: 100, useLimits: true, tripData: null, pick: null, pickName: null, route: null, routeSeq: 0,
+  status: null, offset: 0, tripKey: null, lastNotice: null, centered: false, busy: false,
+  real: null, realError: null,   // real location, from this Mac's browser
+};
+for (const k in TRAVEL) S.kmh[k] = TRAVEL[k].kmh;
+
+// ------------------------------------------------------------ map
+const map = L.map("map", { zoomControl: false, worldCopyJump: true }).setView([46.0109, 8.9582], 4);
+L.control.zoom({ position: "topright" }).addTo(map);
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  maxZoom: 19,
+  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+}).addTo(map);
+
+const icon = (cls, size) => L.divIcon({ className: "", html: `<div class="${cls}"></div>`, iconSize: [size, size], iconAnchor: [size / 2, size / 2] });
+const phoneMarker = L.marker([0, 0], { icon: icon("me", 24), interactive: false, zIndexOffset: 1000, keyboard: false });
+const realMarker = L.marker([0, 0], { icon: icon("dot real", 20), interactive: false, zIndexOffset: 500, keyboard: false });
+const realCircle = L.circle([0, 0], { radius: 1, color: "#0a84ff", weight: 1, opacity: 0.3, fillOpacity: 0.08, interactive: false });
+const pickMarker = L.marker([0, 0], { icon: icon("dot target", 22), interactive: false, keyboard: false });
+const previewLine = L.polyline([], { color: "#0a84ff", weight: 4, opacity: 0.75, dashArray: "6 8", interactive: false });
+const tripLine = L.polyline([], { color: "#0a84ff", weight: 5, opacity: 0.85, interactive: false });
+const doneLine = L.polyline([], { color: "#8e8e93", weight: 5, opacity: 0.8, interactive: false });
+// Traffic jams in red: on the planned route, and on the trip being driven.
+const previewJams = L.layerGroup(), tripJams = L.layerGroup();
+function drawJams(group, jams) {
+  group.clearLayers();
+  for (const j of jams || []) {
+    L.polyline(j.points, { color: "#ff3b30", weight: 7, opacity: 0.9 })
+      .bindTooltip(`${j.category === "JAM" ? "Traffic jam" : "Slow traffic"}: ${j.kmh} km/h` +
+                   (j.delay ? `, +${fmtTime(j.delay)}` : ""), { sticky: true })
+      .addTo(group);
+  }
+}
+const PANEL_PAD = { paddingTopLeft: [370, 40], paddingBottomRight: [40, 40] };
+
+const show = (layer) => { if (!map.hasLayer(layer)) layer.addTo(map); };
+const hide = (layer) => { if (map.hasLayer(layer)) layer.remove(); };
+
+// ------------------------------------------------------------ helpers
+async function api(method, path, body) {
+  const opts = { method, headers: {} };
+  if (body !== undefined) { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body); }
+  let res;
+  try { res = await fetch(path, opts); }
+  catch (e) { throw new Error("The Fake GPS server isn't running. Double-click \"Open Fake GPS.command\" to start it."); }
+  let data;
+  try { data = await res.json(); } catch (e) { data = { ok: false, error: `Server error (${res.status})` }; }
+  if (!res.ok || data.ok === false) throw new Error(data.error || `Server error (${res.status})`);
+  return data;
+}
+
+let toastTimer = null;
+function toast(msg, ms = 6000) {
+  const el = $("toast");
+  el.textContent = msg; el.style.display = "block";
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => (el.style.display = "none"), ms);
+}
+
+const fmtDist = (m) => m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(m < 10000 ? 1 : 0)} km`;
+function fmtTime(s) {
+  s = Math.max(0, Math.round(s));
+  if (s < 60) return `${s} s`;
+  const min = Math.round(s / 60);
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60), m = min % 60;
+  if (h < 48) return m ? `${h} h ${m} min` : `${h} h`;
+  return `${Math.round(h / 24)} days`;
+}
+const wrapLon = (lon) => ((lon + 180) % 360 + 360) % 360 - 180;
+const fmtCoords = (p) => `${p[0].toFixed(5)}, ${wrapLon(p[1]).toFixed(5)}`;
+
+function along(points, cum, d) {
+  if (d <= 0) return [points[0][0], points[0][1], 0];
+  const last = points.length - 1;
+  if (d >= cum[last]) return [points[last][0], points[last][1], last];
+  let lo = 0, hi = last;
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (cum[mid] <= d) lo = mid; else hi = mid; }
+  const seg = cum[hi] - cum[lo], t = seg ? (d - cum[lo]) / seg : 0;
+  const a = points[lo], b = points[hi];
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, lo];
+}
+
+const serverNow = () => (Date.now() + S.offset) / 1000;
+// The phone reaches the next waypoint every `interval` seconds.
+function tripNow() {
+  const t = S.status && S.status.trip;
+  const data = S.tripData;
+  if (!t || !data || data.id !== t.id) return null;
+  const last = data.points.length - 1;
+  const ticks = Math.min(Math.max(0, (serverNow() - t.started) / t.interval), last);
+  const i = Math.min(Math.floor(ticks), Math.max(0, last - 1)), f = last ? ticks - i : 0;
+  const a = data.points[i], b = data.points[Math.min(i + 1, last)];
+  const pos = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+  const d = data.cum[i] + (data.cum[Math.min(i + 1, last)] - data.cum[i]) * f;
+  const left = Math.max(0, t.duration - (serverNow() - t.started));
+  const gap = Math.min(i, data.kmh.length - 1);
+  return { t, data, d, pos, idx: i, left, kmh: data.kmh[gap], limit: data.limit ? data.limit[gap] : null,
+           jam: data.jam ? !!data.jam[gap] : false };
+}
+// Where the phone's fake location is right now (null = no fake location from this map).
+function fakePos() {
+  const tn = tripNow();
+  if (tn) return tn.pos;
+  return S.status ? S.status.position : null;
+}
+// Where the phone shows: the fake spot, or else the real location.
+const phonePos = () => fakePos() || (S.real && S.real.at);
+// Car trips follow each road's speed limit, unless that's switched off.
+const byLimits = () => S.travel === "car" && S.useLimits;
+
+// ------------------------------------------------------------ real location (this Mac)
+function watchReal() {
+  if (!navigator.geolocation) { S.realError = "This browser can't share its location."; return; }
+  navigator.geolocation.watchPosition((p) => {
+    S.real = { at: [p.coords.latitude, p.coords.longitude], acc: p.coords.accuracy };
+    S.realError = null;
+    if (!S.centered && S.status && !fakePos()) { S.centered = true; map.setView(S.real.at, 15); }
+    render();
+  }, (e) => {
+    S.realError = e.code === 1
+      ? "Location is blocked for this page. Click the icon at the left of the address bar to allow it."
+      : "Couldn't find your real location. Check that Chrome is on in System Settings > Privacy & Security > Location Services.";
+    render();
+  }, { enableHighAccuracy: true, maximumAge: 30000, timeout: 30000 });
+}
+
+// ------------------------------------------------------------ status
+async function refresh() {
+  try {
+    const have = S.tripData ? `?have=${encodeURIComponent(S.tripData.id)}` : "";
+    const st = await api("GET", "/api/status" + have);
+    S.offset = st.now * 1000 - Date.now();
+    S.status = st;
+    if (st.trip && st.trip.points) {   // a new trip: keep its waypoints, they're sent once
+      S.tripData = { id: st.trip.id, points: st.trip.points, cum: st.trip.cum, kmh: st.trip.kmh,
+                     limit: st.trip.limit, jam: st.trip.jam, jams: st.trip.jams };
+    } else if (!st.trip) {
+      S.tripData = null;
+    }
+    if (st.notice && st.notice !== S.lastNotice) toast(st.notice, 12000);
+    S.lastNotice = st.notice;
+  } catch (e) {
+    S.status = null;
+  }
+  syncTrip();
+  if (!S.centered && S.status) {
+    const p = fakePos() || (S.real && S.real.at);
+    if (p) { S.centered = true; map.setView(p, 15); }
+  }
+  render();
+}
+
+function syncTrip() {
+  const t = S.status && S.status.trip;
+  const key = t && S.tripData ? S.tripData.id : null;
+  if (key === S.tripKey) return;
+  S.tripKey = key;
+  if (key) {
+    tripLine.setLatLngs(S.tripData.points); show(tripLine); show(doneLine);
+    drawJams(tripJams, S.tripData.jams); show(tripJams);
+    map.fitBounds(tripLine.getBounds(), PANEL_PAD);
+  } else {
+    hide(tripLine); hide(doneLine); hide(tripJams);
+  }
+}
+
+function renderDevice() {
+  const el = $("device"), d = S.status && S.status.device;
+  if (!S.status) { el.textContent = "Server stopped"; el.className = "pill bad"; el.title = ""; return; }
+  if (d.connected) { el.textContent = "● " + (d.name || "iPhone"); el.className = "pill ok"; el.title = "iPhone connected"; }
+  else if (d.found) { el.textContent = "Plug in the iPhone"; el.className = "pill bad"; el.title = (d.name || "") + " isn't connected"; }
+  else { el.textContent = "No iPhone found"; el.className = "pill bad"; el.title = d.error || ""; }
+}
+
+function render() {
+  renderDevice();
+  renderTraffic();
+  tick();
+
+  // Picked spot
+  $("pickHint").hidden = !!S.pick;
+  $("pickCard").hidden = !S.pick;
+  if (S.pick) {
+    $("pickName").textContent = S.pickName || "Picked spot";
+    $("pickCoords").textContent = fmtCoords(S.pick);
+  }
+  for (const b of $("travel").children) b.classList.toggle("on", b.dataset.t === S.travel);
+  const limits = byLimits();
+  $("limitsRow").hidden = S.travel !== "car";
+  $("useLimits").checked = S.useLimits;
+  $("speedLabel").textContent = limits ? "Drive at" : "Speed";
+  $("speedUnit").textContent = limits ? "% of the limit" : "km/h";
+  if (document.activeElement !== $("speed")) $("speed").value = limits ? S.pct : S.kmh[S.travel];
+
+  const hint = $("routeHint");
+  hint.classList.remove("warn");
+  hint.textContent = "";
+  if (S.pick && !phonePos()) {
+    hint.textContent = "To travel there I need a starting point: allow location access for this page, or use Jump there now first.";
+    hint.classList.add("warn");
+  } else if (S.pick && !S.route) {
+    hint.textContent = "Finding a route…";
+  } else if (S.route) {
+    const useLimits = limits && S.route.free_time != null;
+    const secs = routeTime(useLimits);
+    const strong = document.createElement("strong");
+    strong.textContent = `${fmtDist(S.route.distance)} ${S.route.kind === "road" ? TRAVEL[S.travel].how : "in a straight line"}`;
+    hint.append(strong, ` · about ${fmtTime(secs)}`);
+    if (useLimits) hint.append(` · average ${Math.round(S.route.distance / secs * 3.6)} km/h`);
+    else if (limits) hint.append(document.createElement("br"), "No speed limits for this route, so it uses a fixed speed.");
+    const tr = S.route.traffic;
+    if (tr) {
+      hint.append(document.createElement("br"), tr.sections
+        ? `Live traffic: ${tr.sections} slow ${tr.sections === 1 ? "stretch" : "stretches"} (red), +${fmtTime(tr.delay)}`
+        : "Live traffic: no delays on this route");
+    }
+    if (S.route.note) { hint.append(document.createElement("br"), S.route.note); hint.classList.add("warn"); }
+  }
+  $("goBtn").disabled = !S.route || S.busy;
+  $("goBtn").textContent = S.status && S.status.trip ? "Go there instead" : "Go there";
+  $("jumpBtn").disabled = !S.pick || S.busy;
+}
+
+// Runs 4 times a second: moves the blue dot along an active trip.
+function tick() {
+  const fake = fakePos(), pos = phonePos();
+  if (pos) { phoneMarker.setLatLng(pos); show(phoneMarker); } else hide(phoneMarker);
+
+  // Real location: a grey dot when the phone shows somewhere else, plus its accuracy circle.
+  if (S.real) {
+    realCircle.setLatLng(S.real.at).setRadius(S.real.acc || 1); show(realCircle);
+    if (fake) { realMarker.setLatLng(S.real.at); show(realMarker); } else hide(realMarker);
+  } else { hide(realCircle); hide(realMarker); }
+
+  const tn = tripNow();
+  $("active").hidden = !tn;
+  if (tn) {
+    const { t, d } = tn;
+    $("activeText").textContent = `${fmtDist(d)} of ${fmtDist(t.total)} · arrives in ${fmtTime(tn.left)}`;
+    $("activeSpeed").textContent = tn.left > 0
+      ? (tn.jam ? "In traffic · " : "") + `Now ${tn.kmh} km/h` + (tn.limit ? ` · limit ${tn.limit} km/h` : "")
+      : "Arriving";
+    $("activeBar").style.width = `${(100 * d / Math.max(1, t.total)).toFixed(1)}%`;
+    doneLine.setLatLngs(tn.data.points.slice(0, tn.idx + 1).concat([tn.pos]));
+    $("where").textContent = t.label ? `On the way to ${t.label}` : "On the way";
+  } else if (fake) {
+    $("where").textContent = S.status.label || "A spot you picked";
+  } else {
+    $("where").textContent = S.status ? "Your real location" : "…";
+  }
+  $("whereCoords").textContent = pos ? fmtCoords(pos) : "";
+
+  const real = $("realLine");
+  real.innerHTML = "";
+  if (S.real && fake) {
+    const key = document.createElement("span");
+    key.className = "key"; key.style.background = "var(--grey)";
+    real.append(key, `Real location (from this Mac): ${fmtCoords(S.real.at)}`);
+  } else if (!S.real) {
+    real.textContent = S.realError || "Looking for your real location…";
+  }
+}
+setInterval(tick, 250);
+
+
+// How long the planned route takes: at the limits (traffic jams don't speed up with "% of the limit"),
+// or at a fixed speed (still no faster than the traffic in a jam).
+function routeTime(useLimits) {
+  const r = S.route;
+  if (useLimits) return r.free_time / (S.pct / 100) + r.jam_time;
+  const v = S.kmh[S.travel] / 3.6;
+  let jamLen = 0, jamTime = 0;
+  for (const j of r.jams || []) { jamLen += j.length; jamTime += j.length / Math.min(v, j.kmh / 3.6); }
+  return Math.max(0, r.distance - jamLen) / v + jamTime;
+}
+
+// ------------------------------------------------------------ live traffic (TomTom key)
+let trafficFormOpen = false;
+function renderTraffic() {
+  const on = !!(S.status && S.status.traffic);
+  $("trafficState").textContent = on
+    ? "On (TomTom). Car trips slow down in real traffic jams and use TomTom's speed limits."
+    : "Off. Add a free TomTom key to slow down in real traffic jams.";
+  $("trafficForm").hidden = on || !trafficFormOpen;
+  $("trafficBtn").textContent = on ? "Remove key" : (trafficFormOpen ? "Cancel" : "Add TomTom key");
+}
+$("trafficBtn").onclick = () => {
+  if (S.status && S.status.traffic) {
+    if (!confirm("Remove the TomTom key? Car trips go back to OpenStreetMap speeds, without traffic.")) return;
+    busy(async () => { await api("POST", "/api/settings", { tomtom_key: "" }); toast("Live traffic is off.", 3000); });
+    return;
+  }
+  trafficFormOpen = !trafficFormOpen;
+  renderTraffic();
+  if (trafficFormOpen) $("tomtomKey").focus();
+};
+$("saveKey").onclick = () => busy(async () => {
+  const key = $("tomtomKey").value.trim();
+  if (!key) throw new Error("Paste the key first.");
+  await api("POST", "/api/settings", { tomtom_key: key });
+  $("tomtomKey").value = ""; trafficFormOpen = false;
+  toast("Live traffic is on. Pick a spot to see the traffic on the way.", 5000);
+  if (S.pick) planRoute();
+});
+$("tomtomKey").onkeydown = (e) => { if (e.key === "Enter") $("saveKey").click(); };
+
+// ------------------------------------------------------------ picking
+let nameSeq = 0;
+async function lookupName(p) {
+  const seq = ++nameSeq;
+  await new Promise((r) => setTimeout(r, 500));   // Nominatim allows ~1 request a second
+  if (seq !== nameSeq) return;
+  try {
+    const r = await api("GET", `/api/reverse?lat=${p[0]}&lon=${p[1]}`);
+    if (seq === nameSeq && S.pick === p && r.label) { S.pickName = r.label; render(); }
+  } catch (e) { /* the coordinates are enough */ }
+}
+
+function onPick(p, name) {
+  S.pick = p; S.pickName = name || null;
+  pickMarker.setLatLng(p); show(pickMarker);
+  if (!name) lookupName(p);
+  planRoute();
+}
+
+map.on("click", (e) => onPick([e.latlng.lat, e.latlng.wrap().lng], null));
+
+async function planRoute() {
+  const from = phonePos();
+  S.route = null; hide(previewLine); hide(previewJams);
+  if (!from || !S.pick) { render(); return null; }
+  const seq = ++S.routeSeq;
+  render();
+  try {
+    const mode = S.travel === "plane" ? "straight" : S.travel;
+    const r = await api("POST", "/api/route", { from, to: S.pick, mode });
+    if (seq !== S.routeSeq) return null;
+    if (S.travel === "plane") r.note = null;
+    S.route = r;
+    previewLine.setLatLngs(r.points); show(previewLine);
+    drawJams(previewJams, r.jams); show(previewJams);
+    map.fitBounds(previewLine.getBounds(), PANEL_PAD);
+  } catch (e) {
+    if (seq === S.routeSeq) toast(e.message);
+  }
+  render();
+  return S.route;
+}
+
+function clearPick() {
+  S.pick = null; S.pickName = null; S.route = null; S.routeSeq++; nameSeq++;
+  hide(pickMarker); hide(previewLine); hide(previewJams);
+  render();
+}
+
+// ------------------------------------------------------------ actions
+async function busy(fn) {
+  if (S.busy) return;
+  S.busy = true; render();
+  try { await fn(); } catch (e) { toast(e.message); }
+  S.busy = false;
+  await refresh();
+}
+
+$("goBtn").onclick = () => busy(async () => {
+  // A trip is already moving: plan again from where the dot is right now.
+  if (S.status && S.status.trip && !(await planRoute())) return;
+  const limits = byLimits() && S.route.free_time != null;
+  await api("POST", "/api/trip", {
+    route_id: S.route.route_id, mode: limits ? "limits" : "constant",
+    factor: S.pct / 100, speed: S.kmh[S.travel] / 3.6, label: S.pickName,
+  });
+  clearPick();
+});
+
+$("jumpBtn").onclick = () => busy(async () => {
+  const p = S.pick;
+  await api("POST", "/api/set", { at: p, label: S.pickName });
+  clearPick();
+  toast(`Moved to ${fmtCoords(p)}.`, 3000);
+});
+
+$("cancelPick").onclick = clearPick;
+$("stopBtn").onclick = () => busy(() => api("POST", "/api/stop", {}));
+
+$("clearBtn").onclick = () => {
+  if (!confirm("Go back to your real location?\n\nAnyone you share your location with will see where you really are.")) return;
+  busy(async () => { await api("POST", "/api/clear", {}); clearPick(); toast("Back to your real location.", 3000); });
+};
+
+$("travel").onclick = (e) => {
+  const t = e.target.dataset && e.target.dataset.t;
+  if (!t || t === S.travel) return;
+  S.travel = t;
+  // Walk, bike and car follow different roads; plane flies straight.
+  if (S.pick) planRoute(); else render();
+};
+
+$("speed").oninput = () => {
+  const v = parseFloat($("speed").value);
+  if (byLimits()) { if (v >= 20 && v <= 200) { S.pct = v; render(); } }
+  else if (v >= 1 && v <= 1260) { S.kmh[S.travel] = v; render(); }
+};
+
+$("useLimits").onchange = () => { S.useLimits = $("useLimits").checked; render(); };
+
+$("q").onkeydown = async (e) => {
+  if (e.key !== "Enter") return;
+  const q = $("q").value.trim();
+  const list = $("results");
+  list.innerHTML = "";
+  if (!q) return;
+  try {
+    const { results } = await api("GET", `/api/search?q=${encodeURIComponent(q)}`);
+    if (!results.length) { toast("Nothing found. Try adding the city."); return; }
+    for (const r of results) {
+      const li = document.createElement("li"), b = document.createElement("button");
+      b.textContent = r.name;
+      b.onclick = () => { list.innerHTML = ""; map.setView(r.at, 16); onPick(r.at, r.label); };
+      li.append(b); list.append(li);
+    }
+  } catch (err) { toast(err.message); }
+};
+
+watchReal();
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>
