@@ -16,6 +16,98 @@ on Windows.
 - **Stop** a trip wherever the dot is, or **go back to your real location** at any time.
 - Once a trip has started, the cable can be unplugged: the phone keeps moving on its own and stays at the destination.
 
+## Quick start (no experience needed)
+
+You don't need to know how to program. You install one or two free apps, download this
+project, and from then on you double-click one file to open the map.
+
+A few words you'll see:
+
+- **Python**: a free program that runs the code behind the map. A Mac already has it. On
+  Windows you install it once, and you never have to open it yourself.
+- **The black window**: when you open the map, a window full of text appears (Terminal on a
+  Mac, Command Prompt on Windows). It's the map's engine. Leave it open while you use the map,
+  and don't type in it.
+- **Developer Mode**: a switch in the iPhone's settings that lets a computer set its location.
+  It's off until you turn it on.
+
+### On a Mac
+
+**Once:**
+
+1. **Install Xcode**, Apple's free app for developers, from the App Store. It's a big download,
+   so give it time. Open it once and let it finish installing its extra parts.
+2. **Download this project**: on its GitHub page, click the green **Code** button, then
+   **Download ZIP**. Double-click the ZIP in your Downloads folder to unzip it, and move the
+   folder somewhere you'll find it again, like Documents.
+3. **Connect the iPhone** with its cable. Unlock it, and when it asks **Trust This Computer?**,
+   tap **Trust** and enter your passcode.
+4. **Make Developer Mode appear**: in Xcode, open the menu **Window → Devices and Simulators**
+   and click your iPhone in the list. Wait a minute.
+5. **Turn Developer Mode on**: on the iPhone, go to **Settings → Privacy & Security**, scroll to
+   the bottom, tap **Developer Mode** and turn it on. The iPhone restarts. When it's back on,
+   tap **Turn On** to confirm.
+
+**Every time:**
+
+1. Plug in the iPhone and unlock it.
+2. Open the project folder, then the **Map** folder, and double-click **Open Fake GPS.command**.
+   - The first time, macOS may refuse to open it because it came from the internet. Open
+     **System Settings → Privacy & Security**, scroll down, click **Open Anyway** next to the
+     message about "Open Fake GPS.command", then double-click the file again.
+   - If macOS asks to let Terminal access a folder (Desktop, Documents or Downloads), click **Allow**.
+3. A black window opens, then the map opens in your browser. When the browser asks to use
+   your location, click **Allow**.
+
+### On Windows
+
+**Once:**
+
+1. **Download this project**: on its GitHub page, click the green **Code** button, then
+   **Download ZIP**. In your Downloads folder, right-click the ZIP, choose **Extract All…**,
+   then **Extract**. From now on use the extracted folder, not the ZIP.
+2. **Install Python** from [python.org/downloads](https://www.python.org/downloads/): click the
+   yellow **Download Python** button and open the file you get. On the installer's first
+   screen, **tick "Add python.exe to PATH"** at the bottom, then click **Install Now**.
+3. **Install Apple Devices**, Apple's app that lets Windows talk to iPhones: open the
+   **Microsoft Store**, search for **Apple Devices**, and click **Get**. If you already have
+   iTunes, that works too.
+4. **Connect the iPhone** with its cable. Unlock it, and when it asks **Trust This Computer?**,
+   tap **Trust** and enter your passcode.
+5. **Set up the map**: open the extracted folder, then the **Map** folder, and double-click
+   **Open Fake GPS (Windows).bat**. The first time, it sets itself up, which takes a minute or
+   two. When the map opens in your browser, it's done.
+   - If Windows says it protected your PC, click **More info**, then **Run anyway**.
+6. **Turn Developer Mode on**: on the iPhone, go to **Settings → Privacy & Security**, scroll to
+   the bottom, tap **Developer Mode** and turn it on. If it isn't there, double-click
+   **Show Developer Mode (Windows).bat** in the Map folder and look again. The iPhone restarts.
+   When it's back on, tap **Turn On** to confirm.
+
+**Every time:**
+
+1. Plug in the iPhone and unlock it.
+2. Double-click **Open Fake GPS (Windows).bat** in the Map folder.
+3. A black window opens, then the map opens in your browser. When the browser asks to use
+   your location, click **Allow**.
+
+### Using the map
+
+1. Click anywhere on the map, or type a place in the search box and press **Enter**.
+2. Press **Jump there now** to appear there straight away. Or choose **Walk**, **Bike**,
+   **Car** or **Plane** and press **Go there** to travel there.
+3. Once you've jumped or started a trip, you can unplug the iPhone and close the black window.
+   The iPhone stays at the fake spot, and keeps traveling on its own.
+4. To show your real location again, open the map and press **Back to my real location**, or
+   simply restart the iPhone.
+
+For live traffic jams on car trips, see [Live traffic](#live-traffic-optional) below. If
+something doesn't work, see [Troubleshooting](#troubleshooting).
+
+---
+
+The rest of this README is the detailed reference: the same setup in short, how it works,
+and what to do when something goes wrong.
+
 ## Requirements
 
 | | Mac | Windows |
@@ -33,8 +125,8 @@ Both need an iPhone connected by cable, trusted by the computer, with **Develope
 1. Connect the iPhone to the computer with a cable, unlock it and tap **Trust**.
 2. Make the phone show its Developer Mode switch, which stays hidden until a developer tool has seen the phone:
    - **Mac:** open Xcode once with the phone connected (**Window → Devices and Simulators**).
-   - **Windows:** start the map once (below), then in the `Map` folder run
-     `.venv\Scripts\pymobiledevice3 amfi reveal-developer-mode`.
+   - **Windows:** start the map once (below), then double-click `Map/Show Developer Mode (Windows).bat`
+     (or run `.venv\Scripts\pymobiledevice3 amfi reveal-developer-mode` in the `Map` folder).
 3. On the iPhone: **Settings → Privacy & Security → Developer Mode**, turn it on, and confirm after the restart.
 
 ## Start the map
@@ -124,6 +216,7 @@ Both backends talk to the same service on the phone, CoreDevice's location servi
 |---|---|
 | `Map/Open Fake GPS.command` | Mac launcher. Logs to `~/Library/Logs/fake-gps.log`. |
 | `Map/Open Fake GPS (Windows).bat` | Windows launcher: sets up `Map/.venv` the first time, then starts the server. Logs to `%LOCALAPPDATA%\Fake GPS\fake-gps.log`. |
+| `Map/Show Developer Mode (Windows).bat` | Windows: makes the iPhone show its Developer Mode switch. |
 | `Map/server.py` | The local server: plans routes, times trips, picks the backend. Python standard library only. |
 | `Map/phone_helper.py` | Windows backend: talks to the phone through pymobiledevice3. Started by the server. |
 | `Map/web/index.html` | The map page: Leaflet, OpenStreetMap tiles, the side panel. |
