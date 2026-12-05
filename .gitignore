@@ -17,6 +17,8 @@ tomtom-key.txt
 # Python
 __pycache__/
 *.pyc
+.venv/
+venv/
 
 # Xcode: per-user settings and build output
 xcuserdata/

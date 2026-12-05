@@ -1,63 +1,59 @@
 # Fake GPS
 
-A map on your Mac that sets where your iPhone thinks it is. Click a spot to jump there, or
+A map on your Mac or Windows PC that sets where your iPhone thinks it is. Click a spot to jump there, or
 drive there along real roads at each road's speed limit. With a free TomTom key, the trip also
 slows down in live traffic jams.
 
 Every app on the phone sees the fake location, including Apple Maps, Find My and WhatsApp live
-location. Nothing is installed on the iPhone: the Mac controls it over the cable using Xcode's
-`devicectl` tool.
+location. Nothing is installed on the iPhone: the computer controls it over the cable, through
+Xcode's `devicectl` tool on a Mac, or through [pymobiledevice3](https://github.com/doronz88/pymobiledevice3)
+on Windows.
 
 - **Jump**: move the phone to any spot instantly.
 - **Trips**: walk, bike, drive or fly there. Car trips follow each road's speed limit.
 - **Live traffic** (optional, TomTom): jams on the route are drawn in red and slow the trip down to the traffic's real speed.
-- **Your real location** (from the Mac's location) shows on the map, and trips can start from it.
+- **Your real location** (from the computer's location) shows on the map, and trips can start from it.
 - **Stop** a trip wherever the dot is, or **go back to your real location** at any time.
 - Once a trip has started, the cable can be unplugged: the phone keeps moving on its own and stays at the destination.
 
 ## Requirements
 
-| | |
-|---|---|
-| Mac | macOS with **Xcode 27** (tested with `devicectl` 642.16). Older Xcode versions may not have `devicectl device simulate location`. |
-| Python | The Python 3 that comes with macOS (`/usr/bin/python3`, 3.9 is fine). No packages to install. |
-| iPhone | Connected by cable, trusted by the Mac, with **Developer Mode** on. Tested on iOS 27.2.1. |
-| Internet | For map tiles, search and routes. |
+| | Mac | Windows |
+|---|---|---|
+| System | macOS with **Xcode 27** (tested with `devicectl` 642.16) | Windows 10 or 11 |
+| Python | The one that comes with macOS (`/usr/bin/python3`). No packages to install. | **Python 3.10 or newer** from [python.org](https://www.python.org/downloads/), with "Add python.exe to PATH" ticked. The launcher installs pymobiledevice3 by itself. |
+| iPhone drivers | Built in | The **Apple Devices** app from the Microsoft Store (or iTunes) |
+| Admin rights | No | No |
 
-It does **not** work on Windows or Linux: `devicectl` exists only on macOS.
+Both need an iPhone connected by cable, trusted by the computer, with **Developer Mode** on
+(tested on iOS 27.2.1), and an internet connection for map tiles, search and routes.
 
 ## One-time iPhone setup
 
-1. Connect the iPhone to the Mac with a cable, unlock it and tap **Trust**.
-2. Open Xcode once with the phone connected (**Window → Devices and Simulators**), so the
-   phone shows the Developer Mode switch.
+1. Connect the iPhone to the computer with a cable, unlock it and tap **Trust**.
+2. Make the phone show its Developer Mode switch, which stays hidden until a developer tool has seen the phone:
+   - **Mac:** open Xcode once with the phone connected (**Window → Devices and Simulators**).
+   - **Windows:** start the map once (below), then in the `Map` folder run
+     `.venv\Scripts\pymobiledevice3 amfi reveal-developer-mode`.
 3. On the iPhone: **Settings → Privacy & Security → Developer Mode**, turn it on, and confirm after the restart.
-
-To check that the Mac sees the phone:
-
-```bash
-xcrun devicectl list devices
-```
-
-The phone should be listed as `connected`.
 
 ## Start the map
 
-Double-click **`Map/Open Fake GPS.command`**. A Terminal window opens, then the map opens in
-your browser at <http://127.0.0.1:8765>. Keep the Terminal window open while you use the map;
-closing it stops the map, but the phone keeps its current fake location.
+**Mac:** double-click **`Map/Open Fake GPS.command`**. The first time, macOS may ask to let
+Terminal access files in the Desktop folder: click **Allow**.
 
-From a terminal instead:
+**Windows:** double-click **`Map/Open Fake GPS (Windows).bat`**. The first time it sets itself
+up, which takes a minute or two: it creates a Python environment in `Map/.venv` and installs
+pymobiledevice3 there.
 
-```bash
-python3 Map/server.py
-```
+A window opens, then the map opens in your browser at <http://127.0.0.1:8765>. Keep the window
+open while you use the map. Closing it stops the map, but the phone keeps its current fake
+location. The browser will ask to use your location; allow it to see your real location on the map.
 
-The first time, macOS may ask to let Terminal access files in the Desktop folder: click
-**Allow**. Chrome will ask to use your location; allow it to see your real location on the map.
+From a terminal instead: `python3 Map/server.py` (Mac), or `Map\.venv\Scripts\python Map\server.py` (Windows).
 
-Don't open `Map/web/index.html` directly from Finder. The page needs the server, and the map
-tiles are blocked for pages opened from a file.
+Don't open `Map/web/index.html` directly from Finder or Explorer. The page needs the server, and
+the map tiles are blocked for pages opened from a file.
 
 ## Using it
 
@@ -77,7 +73,7 @@ Restarting the iPhone also brings back the real location.
 
 1. Create a free account at [my.tomtom.com](https://my.tomtom.com/) (no credit card).
 2. Create an API key with only the **Routing API** ticked. Leave **Domain whitelisting off**:
-   the requests come from your Mac, not from a website, so a whitelist would block them.
+   the requests come from your computer, not from a website, so a whitelist would block them.
 3. On the map: **Live traffic → Add TomTom key**, paste the key, **Save key**. The map tries
    the key with TomTom before saving it.
 
@@ -88,15 +84,29 @@ route requests a month, and each spot you pick by car uses one.
 ## How it works
 
 ```
-Browser (web/index.html)  ──HTTP──▶  server.py on 127.0.0.1:8765  ──▶  xcrun devicectl  ──cable──▶  iPhone
-   Leaflet map, panel                   routes, trip timing, state
+Browser (web/index.html)  ──HTTP──▶  server.py on 127.0.0.1:8765  ──▶  Mac:     xcrun devicectl          ──cable──▶  iPhone
+   Leaflet map, panel                   routes, trip timing, state       Windows: phone_helper.py
+                                        │                                         (pymobiledevice3)
                                         ├─ OpenStreetMap: search (Nominatim), routes and road speeds
                                         └─ TomTom (optional): speed limits and live traffic
 ```
 
-- **Jump** runs `devicectl device simulate location coordinate`.
-- **Trips** run `devicectl device simulate location route` with a list of waypoints. The phone
-  plays the route itself, which is why trips keep going after the cable is unplugged.
+Both backends talk to the same service on the phone, CoreDevice's location service
+(`com.apple.coredevice.locationservice`), with the same three requests:
+
+| Request | Input | Used for |
+|---|---|---|
+| `com.apple.coredevice.action.setsimulatedlocation` | `{latitude, longitude}` | Jump, Stop, pinning the destination |
+| `com.apple.coredevice.action.startlocationsimulation` | `{pacing: {interval: {_0: seconds}}, speed, waypoints: [{latitude, longitude}, …]}` | Trips |
+| `com.apple.coredevice.action.clearsimulatedlocation` | `{}` | Back to the real location |
+
+- **Mac:** `devicectl device simulate location coordinate | route | clear` sends these.
+- **Windows:** `phone_helper.py` sends them through pymobiledevice3, over a tunnel it builds
+  without admin rights. It keeps the connection open so commands are quick, and after a phone
+  restart it mounts the developer disk image first, which needs the internet once.
+- A location set this way stays after the cable is unplugged, and the phone plays the route
+  itself, which is why trips keep going unplugged. (pymobiledevice3's other location API, the
+  DVT `simulate-location`, only lasts while its connection stays open, so it isn't used.)
 - **Timing.** The phone's route player moves to the next waypoint once per tick: even a very
   short segment costs a full tick. So the server places waypoints **one tick apart in time**,
   farther apart on fast roads and closer together on slow ones. That sets the phone's speed
@@ -112,10 +122,13 @@ Browser (web/index.html)  ──HTTP──▶  server.py on 127.0.0.1:8765  ─�
 
 | Path | What it is |
 |---|---|
-| `Map/Open Fake GPS.command` | Double-click launcher. Logs to `~/Library/Logs/fake-gps.log`. |
-| `Map/server.py` | The local server: talks to the phone, plans routes, times trips. Python standard library only. |
+| `Map/Open Fake GPS.command` | Mac launcher. Logs to `~/Library/Logs/fake-gps.log`. |
+| `Map/Open Fake GPS (Windows).bat` | Windows launcher: sets up `Map/.venv` the first time, then starts the server. Logs to `%LOCALAPPDATA%\Fake GPS\fake-gps.log`. |
+| `Map/server.py` | The local server: plans routes, times trips, picks the backend. Python standard library only. |
+| `Map/phone_helper.py` | Windows backend: talks to the phone through pymobiledevice3. Started by the server. |
 | `Map/web/index.html` | The map page: Leaflet, OpenStreetMap tiles, the side panel. |
 | `Map/state.json` | Where the phone currently is (written at run time, not in git). |
+| `Map/.venv/` | Windows: the Python environment with pymobiledevice3 (created by the launcher, not in git). |
 | `Fake GPS.xcodeproj`, `Fake GPS/` | An empty iOS app from the first attempt (Xcode's *Simulate Location*). Not used. |
 
 ### Server API
@@ -140,13 +153,23 @@ All endpoints are on `127.0.0.1` only. POST bodies must be JSON.
 |---|---|---|
 | `FAKEGPS_PORT` | `8765` | Port for the map. |
 | `FAKEGPS_DEVICE` | first paired iPhone | UDID or name of the iPhone to use, if several are paired. |
+| `FAKEGPS_BACKEND` | `devicectl` on a Mac with Xcode, else `pymobiledevice3` | Force a backend, e.g. to try the Windows backend on a Mac. |
+| `FAKEGPS_HELPER_PYTHON` | the Python running the server | The Python that runs `phone_helper.py` (it needs pymobiledevice3). |
+
+To try the Windows backend on a Mac:
+
+```bash
+cd Map && uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python pymobiledevice3
+FAKEGPS_BACKEND=pymobiledevice3 .venv/bin/python server.py
+```
 
 ## Privacy
 
 - The server listens only on `127.0.0.1` and refuses requests from other sites, so nothing on
   your network or the web can move your phone.
-- The TomTom key is saved in `~/Library/Application Support/Fake GPS/tomtom-key.txt`, readable
-  only by you and outside this folder, so it never ends up in git. It's never sent back to the
+- The TomTom key is saved outside this folder, so it never ends up in git: in
+  `~/Library/Application Support/Fake GPS/tomtom-key.txt` on a Mac (readable only by you), or
+  `%APPDATA%\Fake GPS\tomtom-key.txt` on Windows. It's never sent back to the
   page, and it's passed to `curl` on stdin so it doesn't show in the process list.
 - Searching sends what you type to OpenStreetMap's Nominatim. Planning a route sends its start
   and destination to `routing.openstreetmap.de`, or to TomTom for car routes when a key is
@@ -163,6 +186,10 @@ All endpoints are on `127.0.0.1` only. POST bodies must be JSON.
 | **Plug in the iPhone** / **No iPhone found** | Connect the cable, unlock the phone, check `xcrun devicectl list devices`. |
 | Real location not shown | Allow location for the page in Chrome, and for Chrome in System Settings → Privacy & Security → Location Services. |
 | "TomTom didn't accept the key" | Copy the key value, not its ID, and make sure the key has the Routing API. |
+| Windows: "Apple's iPhone service isn't running" | Install the **Apple Devices** app from the Microsoft Store, then plug the iPhone in again. |
+| Windows: "Python isn't installed" | Install Python from python.org with "Add python.exe to PATH" ticked, then run the launcher again. |
+| Windows: first jump after a phone restart is slow | It should be mounting the developer disk image, which needs the internet; later jumps are quick. (Not tested yet: the phone's image was already mounted during testing.) |
+| Windows: "doesn't offer location simulation" | Developer Mode is off. See the one-time setup. |
 
 To set or clear a location by hand, without the map:
 
@@ -175,7 +202,9 @@ Use `--longitude=-118.24` with an `=`: with a space, `devicectl` reads a negativ
 
 ## Limitations
 
-- macOS only.
+- The Windows backend has been tested on a Mac, with `FAKEGPS_BACKEND=pymobiledevice3`, against
+  iOS 27.2.1. It hasn't run on a real Windows PC yet. The launcher, the Apple drivers and
+  the Windows paths are untested.
 - The speed changes instantly where the limit changes. There's no braking, and no stopping at lights or junctions.
 - Traffic is a snapshot from when the trip starts. On a long trip, a jam far ahead may be gone by the time you'd get there, and new jams don't appear.
 - Restarting the iPhone brings back its real location.

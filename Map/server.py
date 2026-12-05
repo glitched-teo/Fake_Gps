@@ -1,17 +1,27 @@
 #!/usr/bin/env python3
-"""Fake GPS: a map on this Mac that moves the iPhone's location.
+"""Fake GPS: a map on this computer that moves the iPhone's location.
 
-It runs a small web server reachable only from this Mac (127.0.0.1) and drives
-Xcode's `xcrun devicectl device simulate location ...` commands.
+It runs a small web server reachable only from this computer (127.0.0.1) and talks to the
+iPhone through one of two backends:
 
-Start it by double-clicking "Open Fake GPS.command", or with `python3 server.py`.
+- devicectl (Mac with Xcode): `xcrun devicectl device simulate location ...`.
+- pymobiledevice3 (Windows, or any computer without Xcode): phone_helper.py sends the same
+  requests to the phone's CoreDevice location service.
+
+Either way the phone plays trips by itself and keeps the fake location after the cable is
+unplugged, until it's cleared or the phone restarts.
+
+Start it with "Open Fake GPS.command" (Mac), "Open Fake GPS (Windows).bat", or `python3 server.py`.
 """
 
 import collections
+import contextlib
 import json
 import math
 import os
+import queue
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -28,7 +38,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 STATE_FILE = os.path.join(HERE, "state.json")
 USER_AGENT = "fakegps-local/1.0"
 # The TomTom key lives outside the project folder, readable only by you.
-CONFIG_DIR = os.path.expanduser("~/Library/Application Support/Fake GPS")
+if sys.platform == "win32":
+    CONFIG_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "Fake GPS")
+elif sys.platform == "darwin":
+    CONFIG_DIR = os.path.expanduser("~/Library/Application Support/Fake GPS")
+else:
+    CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "fake-gps")
 TOMTOM_KEY_FILE = os.path.join(CONFIG_DIR, "tomtom-key.txt")
 MAX_WAYPOINTS = 400       # long road routes are thinned to this many points
 MAX_TRIP_POINTS = 2000    # most waypoints sent to the phone; longer trips get slower ticks
@@ -46,7 +61,7 @@ route_counter = 0
 
 
 class DeviceError(Exception):
-    """devicectl failed or no iPhone is available."""
+    """The phone command failed, or no iPhone is available."""
 
 
 class NetworkError(Exception):
@@ -292,9 +307,63 @@ def fetch_json(url, timeout=20):
         raise NetworkError("The map service sent back something unexpected.")
 
 
-# ---------------------------------------------------------------- iPhone
+# ---------------------------------------------------------------- iPhone: picking a backend
+
+def pick_backend():
+    forced = os.environ.get("FAKEGPS_BACKEND")
+    if forced in ("devicectl", "pymobiledevice3"):
+        return forced
+    if sys.platform == "darwin" and shutil.which("xcrun"):
+        p = run(["xcrun", "--find", "devicectl"], 20)
+        if p is not None and p.returncode == 0:
+            return "devicectl"
+    return "pymobiledevice3"
+
+
+BACKEND = pick_backend()
+
 
 def find_device(force=False):
+    if BACKEND == "devicectl":
+        return devicectl_find_device(force)
+    return helper.find_device()
+
+
+def device_udid():
+    info = find_device()
+    if not info["found"]:
+        info = find_device(force=True)
+    if not info["found"]:
+        raise DeviceError(info.get("error") or "No paired iPhone found. Plug it in with the cable and unlock it.")
+    return info["udid"]
+
+
+def device_set(point):
+    if BACKEND == "devicectl":
+        devicectl(["device", "simulate", "location", "coordinate", "--device", device_udid(),
+                   "--latitude=%.7f" % point[0], "--longitude=%.7f" % wrap_lon(point[1])])
+    else:
+        helper.set(point)
+
+
+def device_clear():
+    if BACKEND == "devicectl":
+        devicectl(["device", "simulate", "location", "clear", "--device", device_udid()])
+    else:
+        helper.clear()
+
+
+def device_route(waypoints, interval, speed):
+    """The phone moves to the next waypoint once per `interval` seconds, by itself."""
+    if BACKEND == "devicectl":
+        devicectl_route(waypoints, interval, speed)
+    else:
+        helper.route(waypoints, interval, speed)
+
+
+# ---------------------------------------------------------------- iPhone: devicectl (Mac)
+
+def devicectl_find_device(force=False):
     now = time.time()
     if not force and device_cache["value"] is not None and now - device_cache["at"] < 3:
         return device_cache["value"]
@@ -324,18 +393,154 @@ def find_device(force=False):
     return info
 
 
-def device_udid():
-    info = find_device()
-    if not info["found"]:
-        info = find_device(force=True)
-    if not info["found"]:
-        raise DeviceError("No paired iPhone found. Plug it in with the cable and unlock it.")
-    return info["udid"]
+def devicectl_route(waypoints, interval, speed):
+    route = {
+        "mode": "interval",
+        "interval": interval,
+        "speed": speed,
+        "waypoints": [{"latitude": p[0], "longitude": wrap_lon(p[1])} for p in waypoints],
+    }
+    fd, path = tempfile.mkstemp(prefix="fakegps-route-", suffix=".json")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(route, f)
+        devicectl(["device", "simulate", "location", "route", "--device", device_udid(), "--route-file", path])
+    finally:
+        os.unlink(path)
 
 
-def device_set(point):
-    devicectl(["device", "simulate", "location", "coordinate", "--device", device_udid(),
-               "--latitude=%.7f" % point[0], "--longitude=%.7f" % wrap_lon(point[1])])
+# ---------------------------------------------------------------- iPhone: pymobiledevice3 (Windows)
+
+class PhoneHelper:
+    """Runs phone_helper.py and talks to it over its stdin/stdout (one JSON object per line).
+
+    The helper keeps a connection to the phone open, so commands are quick. It exits when that
+    connection breaks (or the phone is unplugged), and the next command starts a fresh one.
+    """
+
+    def __init__(self):
+        self.python = os.environ.get("FAKEGPS_HELPER_PYTHON") or sys.executable
+        self.proc = None
+        self.cmd_lock = threading.Lock()    # one command at a time (may wait minutes for the phone)
+        self.start_lock = threading.Lock()  # starting the helper; never held while waiting for the phone
+        self.pending = {}
+        self.next_id = 0
+        self.devices = []
+        self.devices_error = None
+        self.session_open = False
+        self.started_at = 0.0
+
+    def ensure_running(self):
+        """The running helper process, started if needed."""
+        with self.start_lock:
+            if self.proc is not None and self.proc.poll() is None:
+                return self.proc
+            if time.time() - self.started_at < 1.0:
+                time.sleep(1.0)              # don't spin if it keeps dying
+            self.started_at = time.time()
+            self.session_open = False
+            self.proc = subprocess.Popen(
+                [self.python, "-u", os.path.join(HERE, "phone_helper.py")],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, bufsize=1, encoding="utf-8")
+            threading.Thread(target=self.read_replies, args=(self.proc,), daemon=True).start()
+            threading.Thread(target=self.forward_log, args=(self.proc,), daemon=True).start()
+            return self.proc
+
+    def read_replies(self, proc):
+        for line in proc.stdout:
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            if msg.get("event") == "devices":
+                self.devices, self.devices_error = msg.get("devices") or [], msg.get("error")
+            elif msg.get("event") == "session":
+                self.session_open = bool(msg.get("open"))
+            elif msg.get("id") in self.pending:
+                self.pending[msg["id"]].put(msg)
+        # The helper has ended: fail whatever was still waiting, and forget its state.
+        if proc is self.proc:
+            self.session_open = False
+            self.devices = []
+        for q in list(self.pending.values()):
+            q.put({"ok": False, "error": "The connection to the iPhone was lost."})
+
+    def forward_log(self, proc):
+        for line in proc.stderr:
+            sys.stderr.write("  [phone] " + line)
+
+    def call(self, cmd, **args):
+        with self.cmd_lock:
+            for attempt in (1, 2):
+                proc = self.ensure_running()
+                # Opening the connection can take a while after a phone restart (developer disk image).
+                reply = self.ask(proc, cmd, args, 45 if self.session_open else 300)
+                if reply.get("ok"):
+                    return reply
+                # A helper that died under this command had a broken connection, e.g. the phone was
+                # unplugged and plugged back in: try once more with a fresh one.
+                if attempt == 1 and self.has_ended(proc):
+                    continue
+                raise DeviceError(reply.get("error") or "The iPhone refused the command.")
+
+    def ask(self, proc, cmd, args, timeout):
+        self.next_id += 1
+        rid = self.next_id
+        reply_box = queue.Queue()
+        self.pending[rid] = reply_box
+        try:
+            proc.stdin.write(json.dumps(dict(args, id=rid, cmd=cmd)) + "\n")
+            proc.stdin.flush()
+            return reply_box.get(timeout=timeout)
+        except queue.Empty:
+            proc.kill()
+            raise DeviceError("The iPhone didn't answer in time. Check the cable and unlock the phone.")
+        except OSError:
+            return {"ok": False, "error": "The connection to the iPhone was lost."}
+        finally:
+            self.pending.pop(rid, None)
+
+    @staticmethod
+    def has_ended(proc):
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(2)
+        return proc.poll() is not None
+
+    def set(self, point):
+        self.call("set", lat=point[0], lon=wrap_lon(point[1]))
+
+    def route(self, waypoints, interval, speed):
+        self.call("route", interval=interval, speed=speed, waypoints=[[p[0], wrap_lon(p[1])] for p in waypoints])
+
+    def clear(self):
+        self.call("clear")
+
+    def find_device(self):
+        self.ensure_running()
+        info = {"found": False, "connected": False, "name": None, "udid": None, "error": None}
+        wanted = os.environ.get("FAKEGPS_DEVICE")
+        devs = [d for d in self.devices if not wanted or wanted in (d.get("udid"), d.get("name"))]
+        trusted = [d for d in devs if d.get("trusted")]
+        if trusted:
+            d = trusted[0]
+            info.update(found=True, connected=True, name=d.get("name"), udid=d.get("udid"))
+        elif devs:
+            info["error"] = "Unlock the iPhone and tap Trust."
+        elif self.devices_error:
+            info["error"] = ("Apple's iPhone service isn't running. On Windows, install the Apple Devices app "
+                             "from the Microsoft Store, then plug the iPhone in again.")
+        return info
+
+    def stop(self):
+        with contextlib.suppress(Exception):
+            if self.proc is not None and self.proc.poll() is None:
+                self.proc.stdin.write(json.dumps({"cmd": "quit"}) + "\n")
+                self.proc.stdin.flush()
+                self.proc.wait(5)
+
+
+helper = PhoneHelper() if BACKEND == "pymobiledevice3" else None
 
 
 # ---------------------------------------------------------------- actions
@@ -416,20 +621,8 @@ def act_trip(body):
     waypoints, segs, _ = timed_waypoints(points, seg_speed, interval)
     cum = cumulative(waypoints)
     gaps = [cum[k + 1] - cum[k] for k in range(len(cum) - 1)]
-    route = {
-        "mode": "interval",
-        "interval": interval,
-        # Fast enough that every gap, even the longest, takes exactly one tick.
-        "speed": max(0.5, max(gaps) / interval / 0.98),
-        "waypoints": [{"latitude": p[0], "longitude": wrap_lon(p[1])} for p in waypoints],
-    }
-    fd, path = tempfile.mkstemp(prefix="fakegps-route-", suffix=".json")
-    try:
-        with os.fdopen(fd, "w") as f:
-            json.dump(route, f)
-        devicectl(["device", "simulate", "location", "route", "--device", device_udid(), "--route-file", path])
-    finally:
-        os.unlink(path)
+    # Fast enough that every gap, even the longest, takes exactly one tick.
+    device_route(waypoints, interval, max(0.5, max(gaps) / interval / 0.98))
     with lock:
         state["trip"] = {
             "points": waypoints, "cum": cum, "total": cum[-1],
@@ -460,7 +653,7 @@ def act_stop(_body):
 
 
 def act_clear(_body):
-    devicectl(["device", "simulate", "location", "clear", "--device", device_udid()])
+    device_clear()
     with lock:
         state.update(position=None, label=None, trip=None, notice=None)
         save_state()
@@ -715,12 +908,17 @@ def status_payload(have=None):
             "trip": public_trip,
             "notice": state["notice"],
             "traffic": tomtom_key() is not None,
+            "backend": BACKEND,
             "now": time.time(),
         }
 
 
 def watch_trips():
-    """Pin the destination when a trip ends, so the phone stays there."""
+    """Pin the destination when a trip ends, so the phone stays there.
+
+    If the phone is unplugged by then, that's fine: it finishes the route by itself and stays
+    at the last waypoint, which is the destination.
+    """
     while True:
         time.sleep(1.0)
         with lock:
@@ -733,13 +931,15 @@ def watch_trips():
             end = [trip["points"][-1][0], wrap_lon(trip["points"][-1][1])]
             state.update(position=end, label=trip.get("label"), trip=None)
             save_state()
+        if not find_device()["found"]:
+            print("  Trip finished while the iPhone is unplugged; it stays at the destination by itself.", flush=True)
+            continue
         try:
             device_set(end)
             print("  Trip finished, pinned the destination.", flush=True)
         except DeviceError as e:
-            with lock:
-                state["notice"] = ("The trip ended but the destination couldn't be pinned (%s). "
-                                   "Plug in the iPhone and use Jump > Move here on the destination." % e)
+            print("  Trip finished; pinning the destination didn't work (%s). "
+                  "The phone stays at the end of the route by itself." % e, flush=True)
 
 
 # ---------------------------------------------------------------- HTTP
@@ -832,7 +1032,37 @@ class Handler(BaseHTTPRequestHandler):
         return self.handle_errors(lambda: action(body))
 
 
+def log_to_file():
+    """Windows: keep what this window prints in a log file too (on the Mac the launcher does it)."""
+    if sys.platform != "win32":
+        return
+    # The Windows console can't print every character; replace those instead of crashing.
+    for stream in (sys.stdout, sys.stderr):
+        with contextlib.suppress(Exception):
+            stream.reconfigure(errors="replace")
+    folder = os.path.join(os.environ.get("LOCALAPPDATA") or CONFIG_DIR, "Fake GPS")
+    with contextlib.suppress(OSError):
+        os.makedirs(folder, exist_ok=True)
+        log = open(os.path.join(folder, "fake-gps.log"), "a", encoding="utf-8", buffering=1)
+
+        class Tee:
+            def __init__(self, stream):
+                self.stream = stream
+
+            def write(self, text):
+                self.stream.write(text)
+                with contextlib.suppress(Exception):
+                    log.write(text)
+                return len(text)
+
+            def flush(self):
+                self.stream.flush()
+
+        sys.stdout, sys.stderr = Tee(sys.stdout), Tee(sys.stderr)
+
+
 def main():
+    log_to_file()
     load_state()
     try:
         server = ThreadingHTTPServer((HOST, PORT), Handler)
@@ -842,12 +1072,17 @@ def main():
         return
     threading.Thread(target=watch_trips, daemon=True).start()
     print("Fake GPS map: " + URL)
+    print("Phone backend: %s." % ("Xcode devicectl" if BACKEND == "devicectl" else "pymobiledevice3"))
     print("Keep this window open while you use the map. Press Ctrl+C to stop.", flush=True)
+    if helper:
+        helper.ensure_running()   # starts watching for the iPhone
     if "--no-browser" not in sys.argv:
         threading.Timer(0.8, lambda: webbrowser.open(URL)).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
+        if helper:
+            helper.stop()
         print("\nStopped. The iPhone keeps its current fake location.")
 
 
